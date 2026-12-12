@@ -10,7 +10,7 @@
 # 这里直接用宿主自己的算法算，保证逐字节一致。
 set -e
 
-MOD_ID=lyric-ai-director-plus
+MOD_ID=all-mode-director
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/Library/Application Support/Folia/mods/$MOD_ID"
 SYSTEM="$HOME/Library/Application Support/Folia/mod-system.json"
@@ -23,7 +23,7 @@ if pgrep -x Folia >/dev/null; then
 fi
 
 mkdir -p "$DEST"
-rsync -a --delete --exclude '.DS_Store' "$HERE/lyric-ai-director-plus/" "$DEST/"
+rsync -a --delete --exclude '.DS_Store' "$HERE/all-mode-director/" "$DEST/"
 
 DIGEST=$(ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Folia" -e \
   'console.log(require(process.argv[1]).computeModDigest(process.argv[2]))' "$DIGEST_MODULE" "$DEST" | tail -1)

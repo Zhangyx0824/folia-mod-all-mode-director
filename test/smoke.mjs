@@ -27,7 +27,7 @@ const require = createRequire('/Users/pomepii/.workbuddy/binaries/node/workspace
 const { JSDOM } = require('jsdom');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const clientPath = path.resolve(here, '../lyric-ai-director-plus/client.mjs');
+const clientPath = path.resolve(here, '../all-mode-director/client.mjs');
 
 const dom = new JSDOM('<!doctype html><html><body><div id="panel"></div></body></html>');
 globalThis.window = dom.window;
@@ -118,7 +118,7 @@ const makeHost = () => {
   };
 
   const folium = {
-    modId: 'lyric-ai-director-plus',
+    modId: 'all-mode-director',
     host: { folium: { major: 1, minor: 10 }, folia: '0.8.0' },
     env: { context: 'main' },
     log: { info: () => {}, warn: () => {}, error: () => {} },

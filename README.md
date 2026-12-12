@@ -3,9 +3,12 @@
 上游：`wittyfunn` 基于 `duoduo1232/lyric-ai-director`（MIT）。本仓库是上游 1.1.0 的本地分支，
 只改了一件事：**候选不再只有「官方收录的那几个模式」，而是播放器里现在能用的全部歌词动画模式**。
 
-版本号从 1.0.0 重新起算（新身份，不再跟上游 1.1.0 / 1.2.x 对齐）。模组 `id` 仍是
-`lyric-ai-director-plus` —— 改 id 会换目录、丢 `mods-data`（每首歌的选择、口味、画像缓存），
-所以只换显示名。
+作为一个**独立模组**发布：`id` 是 `all-mode-director`、`author` 是 `pomepii`、版本从 `1.0.0` 起算，
+显示名「全域动画导演」（英文 All-Mode Lyric Director），与上游 `lyric-ai-director-plus` 不共享 id，
+装在同一台机器上也不会互相覆盖。
+
+衍生关系如实写在 `mod.json` 的 `description` 里，`LICENSE` 也保留了上游两处版权行——MIT 要求
+保留原版权声明，删掉不合规。
 
 ## 改了什么
 
@@ -51,6 +54,8 @@
 
 播放器面板「AI 导演」新增「模组的动画模式」区块：列出每个模组模式、是否已认识
 （已收录 / AI 已认识 / 还没描述）、一句话画面，以及「让 AI 重新认识这些模式」按钮。
+发布用的 `preview.jpg` 还没换（是上游的截图，没有旧名字，但也没体现这个新区块）——
+想要一张更能说明卖点的图，可以截这一块。
 
 ## 开发与同步
 
@@ -74,4 +79,7 @@ open -a Folia
 
 - 上游文件是 `dev/build.mjs` 打出来的 bundle（`src/*.mjs` 内联成一个个 `const __x = (() => {...})()`）。
   这里直接在该 bundle 上改，新增的模块插在 `// ---- src/mode-catalog.mjs` 处，保持同样的结构。
-- 本仓库的 `mod.json` 版本是 1.2.0；若要让市场上的收录版也更新，需另发 `mod-update` issue 并让 CI 重新签名。
+- 本仓库的 `mod.json` 版本是 `1.0.0`（新模组的第一个版本）。
+- 从旧安装迁移过来的做法（一次性，已做过）：把 `mods-data/lyric-ai-director-plus/mod-data.json`
+  复制到 `mods-data/all-mode-director/`，再删掉旧模组目录与旧 id 的信任记录。所以 202 首歌的
+  选择、6 条口味、画像缓存都还在；`id` 换了，宿主不会自己搬，只能手动搬。
