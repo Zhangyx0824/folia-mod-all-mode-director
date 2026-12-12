@@ -1405,13 +1405,16 @@ const describeAll = (modes) => (modes ?? []).map((mode) => {
   };
 });
 
-/** Keeps what the AI wrote (only the shapes we can read), and remembers it for next time. */
-const acceptGenerated = (list, store) => {
+/** Keeps what the AI wrote (only the shapes we can read), and remembers it for next time.
+ *  `asked` limits it to ids we actually asked about, so a hallucinated mode id does
+ *  not sit in the cache forever. */
+const acceptGenerated = (list, store, asked = null) => {
+  const allowed = Array.isArray(asked) ? new Set(asked) : null;
   const written = [];
   let changed = false;
   for (const item of Array.isArray(list) ? list : []) {
     const modeId = typeof item?.id === 'string' ? item.id : null;
-    if (!modeId) continue;
+    if (!modeId || (allowed && !allowed.has(modeId))) continue;
     const profile = normalizeProfile(modeId, state.labels.get(modeId) ?? item.id, item);
     if (!profile) continue;
     state.generated.set(modeId, { label: state.labels.get(modeId) ?? item.id, at: Date.now(), p: profile });
@@ -2443,7 +2446,7 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
     setPhase(job, 'describing', `正在认识 ${asked.length} 个模式长什么样`);
     try {
       const { json } = await callModel(job, DESCRIBE_SYSTEM, buildDescribeUser(asked));
-      const written = acceptGenerated(json?.modes, store);
+      const written = acceptGenerated(json?.modes, store, asked.map((mode) => mode.id));
       if (written.length > 0) {
         log.info(`已认识 ${written.length} 个模式：${written.map((item) => `${item.name}（${item.id}）`).join('、')}`);
       } else {

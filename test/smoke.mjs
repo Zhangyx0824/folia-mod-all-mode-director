@@ -92,7 +92,8 @@ const makeHost = () => {
       // Echo every id the request asked about, the way a model would.
       const asked = [...user.matchAll(/^- (\S+?)｜/gm)].map((match) => match[1]);
       return {
-        modes: (asked.length > 0 ? asked : ['mod:unknown-mod:sparkle']).map((id) => ({
+        // A phantom id the model made up: it must not reach the cache.
+        modes: [...(asked.length > 0 ? asked : ['mod:unknown-mod:sparkle']), 'mod:ghost:phantom'].map((id) => ({
           id,
           host: '满屏细碎光点随拍闪烁，歌词像被点亮',
           axes: { motion: 0.7, density: 0.6, warmth: 0.6, space: 0.4, story: 0.3 },
@@ -259,6 +260,7 @@ const main = async () => {
   assert.ok(host.calls.setMode.includes('mod:unknown-mod:sparkle'), `the AI choice was applied (got ${JSON.stringify(host.calls.setMode)})`);
   assert.equal(host.calls.setTuning.length, 0, 'a mod mode is never handed parameters');
   assert.ok(host.data.get('modeProfiles')?.['mod:unknown-mod:sparkle'], 'the written profile is stored');
+  assert.ok(!host.data.get('modeProfiles')?.['mod:ghost:phantom'], 'a mode id the model invented is dropped');
 
   const redecide = commands.get('redecide');
   await redecide.run();
