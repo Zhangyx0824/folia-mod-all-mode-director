@@ -80,6 +80,12 @@ open -a Folia
 - 上游文件是 `dev/build.mjs` 打出来的 bundle（`src/*.mjs` 内联成一个个 `const __x = (() => {...})()`）。
   这里直接在该 bundle 上改，新增的模块插在 `// ---- src/mode-catalog.mjs` 处，保持同样的结构。
 - 本仓库的 `mod.json` 版本是 `1.0.0`（新模组的第一个版本）。
-- 从旧安装迁移过来的做法（一次性，已做过）：把 `mods-data/lyric-ai-director-plus/mod-data.json`
-  复制到 `mods-data/all-mode-director/`，再删掉旧模组目录与旧 id 的信任记录。所以 202 首歌的
-  选择、6 条口味、画像缓存都还在；`id` 换了，宿主不会自己搬，只能手动搬。
+- 从旧安装迁移过来的做法（一次性，已做过）：把整个 `mods-data/lyric-ai-director-plus/` 复制到
+  `mods-data/all-mode-director/`（`mod-data.json` + `secrets.json` 一起走），再删掉旧模组目录与
+  旧 id 的信任记录。所以歌单选择、口味、画像缓存、**API 密钥密文**都还在。
+- 换 id 唯一搬不过去的是**设置区表单值**：宿主把每个模组的设置存在 localStorage，键是
+  `settings:<modId>`，模组自己读不到别人的键。为了让新 id 开箱能用，`mod.json` 对应的设置默认值
+  已调成 `provider: deepseek` + `model: deepseek-flash`（作者本机在用的组合）；发布前想给通用默认值，
+  改这两处即可。其余开关（省钱、学口味、认识模组模式…）回落到默认值 true。
+- 面板 tab id 与命令 id 都带 modId（`folium:all-mode-director:decide` 等），所以**旧 id 的快捷键/菜单
+  绑定需要重绑**。
