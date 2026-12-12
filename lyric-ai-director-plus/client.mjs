@@ -1360,6 +1360,19 @@ const loadGenerated = async (store) => {
   return state.loaded;
 };
 
+/* The host's tuning schema names the parts of the picture (`behind`, `glass`,
+ * `rain`), which is a real hint for a mode nothing else describes. A mod mode's
+ * tuning is always `{}` (the host does not expose another mod's knobs), so those
+ * still go in on their name alone. */
+const tuningHintsOf = (mode) => {
+  const tuning = mode && typeof mode.tuning === 'object' ? mode.tuning : null;
+  if (!tuning) return '';
+  return Object.keys(tuning).slice(0, 8).map((key) => {
+    const options = Array.isArray(tuning[key]?.options) ? tuning[key].options.slice(0, 4) : [];
+    return options.length > 0 ? `${key}(${options.join('/')})` : key;
+  }).join('、');
+};
+
 /** Modes whose current look is not described yet, and that are worth describing. */
 const undescribedModes = (modes, { ignoreCache = false, modsOnly = false } = {}) => (modes ?? [])
   .filter((mode) => mode && typeof mode.id === 'string')
@@ -1370,7 +1383,12 @@ const undescribedModes = (modes, { ignoreCache = false, modsOnly = false } = {})
     const seen = state.generated.get(mode.id);
     return !seen?.p || seen.label !== (mode.label || mode.id);
   })
-  .map((mode) => ({ id: mode.id, label: mode.label || mode.id, kind: mode.kind === 'mod' ? 'mod' : 'builtin' }));
+  .map((mode) => ({
+    id: mode.id,
+    label: mode.label || mode.id,
+    kind: mode.kind === 'mod' ? 'mod' : 'builtin',
+    hints: tuningHintsOf(mode),
+  }));
 
 /** What the catalog knows about each mode, for the panel. */
 const describeAll = (modes) => (modes ?? []).map((mode) => {
@@ -1579,6 +1597,7 @@ const DESCRIBE_SYSTEM = [
   '你是歌词动画导演。用户装了第三方模组，这些模组给播放器加了自己的歌词动画模式；你要为其中还没描述过的模式写一份“画像”，之后为歌曲挑模式时会用它。',
   '你会收到模式列表：id、名字（模组作者起的中文名）、以及它来自哪个模组（或“播放器自带”）。',
   '名字通常就是全部线索（例如“花笺”“巨幕”“动感波光”“黑胶唱片”）。按字面意思和常见的播放器模组套路推断画面，宁可保守：不确定就写中性描述，不要编造具体特效。',
+  '如果某个模式后面还给了“可调选项”，那是这个模式自己的开关名，往往直接对应画面元素（如 behind(night/garden)、glass(snow/rain)），优先按它推断。',
   '',
   '每个模式输出：',
   '- host：一句话画面描述，不超过 40 字，写它长什么样、字怎么动',
@@ -1595,7 +1614,10 @@ const DESCRIBE_SYSTEM = [
 
 const buildDescribeUser = (modes) => [
   '还没描述过的模式：',
-  ...modes.map((mode) => `- ${mode.id}｜名字：${mode.label}｜${mode.kind === 'mod' ? `来自模组 ${modIdOf(mode.id) ?? '未知'}` : '播放器自带，还没有收录'}`),
+  ...modes.map((mode) => {
+    const head = `- ${mode.id}｜名字：${mode.label}｜${mode.kind === 'mod' ? `来自模组 ${modIdOf(mode.id) ?? '未知'}` : '播放器自带，还没有收录'}`;
+    return mode.hints ? `${head}｜可调选项（选项名往往就是画面里的东西）：${mode.hints}` : head;
+  }),
 ].join('\n');
 
 return { BRIEF_SYSTEM, buildBriefUser, DECIDE_SYSTEM, buildDecideUser, TUNE_SYSTEM, buildTuneUser, DESCRIBE_SYSTEM, buildDescribeUser };
@@ -2410,7 +2432,10 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
    * a neutral skeleton: still choosable, just undescribed.
    */
   const describeModes = async (job, modes, { ignoreCache = false, modsOnly = false } = {}) => {
-    const values = settings();
+    // The switch only silences the automatic first-meeting call; the panel button
+    // asks explicitly and has to work either way (it is the only way to redo a
+    // profile after a mod rebuilds its mode).
+    if (!settings().describeMods && !ignoreCache) return [];
     await loadGenerated(store);
     const pending = undescribedModes(modes, { ignoreCache, modsOnly });
     if (pending.length === 0) return [];
@@ -3163,7 +3188,7 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
     }
     modesBox.append(table);
     const pending = modded.filter((mode) => mode.source === 'unknown').length;
-    if (pending > 0) modesBox.append(el('div', `有 ${pending} 个模式还没描述过，下一次决策时会让 AI 认识它们（设置里可关）。`, 'muted'));
+    if (pending > 0) modesBox.append(el('div', `有 ${pending} 个模式还没描述过：下一次决策会自动让 AI 认识它们（设置里关掉“认识模组的动画模式”就不会自动问，可点下面的按钮手动认识）。`, 'muted'));
     const row = el('div', '', 'row');
     row.append(button('让 AI 重新认识这些模式', () => director.redescribeMods()));
     modesBox.append(row);

@@ -7,7 +7,11 @@
 //   3. an undescribed mod mode is described once, cached, and never asked again;
 //   4. a builtin mode this mod has no hand-written spec for still gets
 //      parameters — taken from the host's schema;
-//   5. the panel lists the mod modes and says whether each one is described.
+//   5. a mode that appears later (a mod published after this one) is picked up
+//      from the live list, described once, and applied;
+//   6. with "describe mod modes" off, a new mode is left undescribed but is
+//      still choosable;
+//   7. the panel lists the mod modes and says whether each one is described.
 //
 //   node test/smoke.mjs
 //
@@ -33,7 +37,13 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // --------------------------------------------------------------------- mock host
 
+// Modes installed *after* the director started: a mod published later, or a newer
+// Folia adding a builtin. The tests below add to this to check that a live list
+// is enough, with nothing to update in this mod.
+const extraModes = [];
+
 const hostModes = () => [
+  ...extraModes,
   {
     id: 'classic', label: '流光', kind: 'builtin', beatEffects: [],
     tuning: {
@@ -77,18 +87,20 @@ const makeHost = () => {
   ];
   const song = { id: '424242', title: '测试曲', artist: '测试歌手', album: '测试专辑', source: 'qq', ref: 'song-a' };
 
-  const answer = (system) => {
+  const answer = (system, user = '') => {
     if (system.includes('画像')) {
+      // Echo every id the request asked about, the way a model would.
+      const asked = [...user.matchAll(/^- (\S+?)｜/gm)].map((match) => match[1]);
       return {
-        modes: [{
-          id: 'mod:unknown-mod:sparkle',
+        modes: (asked.length > 0 ? asked : ['mod:unknown-mod:sparkle']).map((id) => ({
+          id,
           host: '满屏细碎光点随拍闪烁，歌词像被点亮',
           axes: { motion: 0.7, density: 0.6, warmth: 0.6, space: 0.4, story: 0.3 },
           energy: [0.4, 0.95],
           fit: ['流行', '电子'],
           avoid: [],
           keywords: ['光', '闪'],
-        }],
+        })),
       };
     }
     if (system.includes('音乐分析师')) {
@@ -182,7 +194,7 @@ const makeHost = () => {
         const system = String(body.messages?.[0]?.content ?? '');
         calls.fetch.push({ url, system, user: String(body.messages?.[1]?.content ?? '') });
         const payload = {
-          choices: [{ message: { content: JSON.stringify(answer(system)) } }],
+          choices: [{ message: { content: JSON.stringify(answer(system, String(body.messages?.[1]?.content ?? ''))) } }],
           usage: { prompt_tokens: 100, completion_tokens: 50 },
         };
         return {
@@ -217,6 +229,7 @@ const main = async () => {
       temperature: 0.3,
     };
     section.settings.get = () => ({ ...values });
+    host.values = values; // mutable: a test flips a setting mid-run
     return section;
   };
 
@@ -263,7 +276,30 @@ const main = async () => {
   assert.equal(machiWrite.patch.cameraSpeed, 1.4, 'a host-schema number is written as given');
   assert.ok(!('unknownKnob' in machiWrite.patch), 'a key the host does not expose is dropped');
 
-  // ---- 5. the panel lists the mod modes and says whether each is described
+  // ---- 5. a mod installed later needs no change here: the live list is enough
+  extraModes.push({ id: 'mod:later-mod:aurora', label: '极光', kind: 'mod', tuning: {}, beatEffects: [] });
+  host.picks.mode = 'mod:later-mod:aurora';
+  host.picks.params = { anything: 1 };
+  await redecide.run();
+  await sleep(2500);
+  assert.equal(describeCalls().length, 2, 'a mode that appeared later is described once');
+  assert.ok(describeCalls()[1].user.includes('mod:later-mod:aurora'), 'the later mode is in the second request');
+  assert.ok(!describeCalls()[1].user.includes('mod:unknown-mod:sparkle'), 'already described modes are not asked again');
+  assert.ok(host.data.get('modeProfiles')?.['mod:later-mod:aurora'], 'the later profile is cached too');
+  assert.ok(host.calls.setMode.includes('mod:later-mod:aurora'), 'the later mode can be applied');
+
+  // ---- 6. with the switch off, a new mode is left undescribed but stays choosable
+  host.values.describeMods = false;
+  extraModes.push({ id: 'mod:later-mod:prism', label: '棱镜', kind: 'mod', tuning: {}, beatEffects: [] });
+  host.picks.mode = 'mod:later-mod:prism';
+  await redecide.run();
+  await sleep(2500);
+  assert.equal(describeCalls().length, 2, 'the switch off means no call for the new mode');
+  assert.ok(!host.data.get('modeProfiles')?.['mod:later-mod:prism'], 'nothing is stored for it either');
+  assert.ok(host.calls.setMode.includes('mod:later-mod:prism'), 'but it is still applied when chosen');
+  host.values.describeMods = true;
+
+  // ---- 7. the panel lists the mod modes and says whether each is described
   const panel = host.panel();
   assert.ok(panel, 'player panel tab registered');
   const container = document.getElementById('panel');
