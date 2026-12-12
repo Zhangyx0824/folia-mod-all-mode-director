@@ -1,4 +1,4 @@
-// AI 歌词动画导演 Plus 1.1.0 — built from src/ by dev/build.mjs; edit src/, not this file.
+// 全域动画导演 1.0.0 — 本地增强版，直接在上游 bundle 上改；新模块插在下方 // ---- src/*.mjs 处。
 // Source modules are kept in separate scopes below, in dependency order.
 
 // ---- src/params.mjs
@@ -2206,10 +2206,10 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
   const endpoint = async () => {
     const values = settings();
     const baseUrl = baseUrlFor(values);
-    if (!baseUrl) throw Object.assign(new Error('还没有选择服务商（设置 → 模组 → AI 歌词动画导演 Plus）'), { code: 'no-config' });
+    if (!baseUrl) throw Object.assign(new Error('还没有选择服务商（设置 → 模组 → 全域动画导演）'), { code: 'no-config' });
     if (!values.model) throw Object.assign(new Error('还没有填写模型名（可以先点“测试连接”看看有哪些）'), { code: 'no-config' });
     const apiKey = (await folium.secrets.get('apiKey')) ?? '';
-    if (!apiKey && !isLocalUrl(baseUrl)) throw Object.assign(new Error('还没有填写 API 密钥（设置 → 模组 → AI 歌词动画导演 Plus）'), { code: 'no-key' });
+    if (!apiKey && !isLocalUrl(baseUrl)) throw Object.assign(new Error('还没有填写 API 密钥（设置 → 模组 → 全域动画导演）'), { code: 'no-key' });
     const method = thinkingMethodFor({ method: values.thinking, provider: values.provider, url: baseUrl });
     const compatKey = `compat:${baseUrl}|${values.model}`;
     return {
@@ -3026,7 +3026,7 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
       guide.append(el('div', '第一次使用：'));
       const steps = el('ol');
       for (const step of [
-        '打开 设置 → 模组 → AI 歌词动画导演 Plus',
+        '打开 设置 → 模组 → 全域动画导演',
         '“服务商”选你在用的（任何兼容 OpenAI 接口的都行，列表里没有就选“自定义”填地址）',
         '填 API 密钥（本机的 Ollama、LM Studio 不用填）',
         '回到这里点“测试连接”，从列表里挑一个模型名填进设置',
@@ -3268,7 +3268,7 @@ return { mountPanel };
 })();
 
 // ---- src/client.mjs (entry)
-// AI 歌词动画导演 Plus — entry point. Wires settings, events, the panel and the
+// 全域动画导演 — entry point. Wires settings, events, the panel and the
 // commands to the director. See DESIGN.md for the plan and M0 findings.
 
 const { createHostAdapter } = __host_adapter;
@@ -3336,13 +3336,13 @@ const SETTINGS = [
 
 export default async function activate(folium) {
   if ((folium.host?.folium?.minor ?? 0) < 8) {
-    folium.ui.toast('AI 歌词动画导演 Plus 需要 Folium 1.8 或更新版本的 Folia', { type: 'error' });
+    folium.ui.toast('全域动画导演 需要 Folium 1.8 或更新版本的 Folia', { type: 'error' });
     return undefined;
   }
 
   const section = folium.registries.settingsSections.register({
     id: 'main',
-    label: T('AI 歌词动画导演 Plus', 'AI lyric director Plus'),
+    label: T('全域动画导演', 'All-Mode Lyric Director'),
     description: T('选服务商、填模型名和 API 密钥，然后在播放器面板「AI 导演」里点“测试连接”', 'Pick a provider, model and key, then "Test connection" in the panel'),
     settings: SETTINGS,
   });
@@ -3419,12 +3419,12 @@ export default async function activate(folium) {
     keywords: ['ai', '导演', 'director', ...keywords],
     run,
   });
-  command('decide', 'AI 导演 Plus：为这首歌决策', 'AI director Plus: decide this song', () => director.decideNow());
-  command('like', 'AI 导演 Plus：这个模式合适 👍', 'AI director Plus: this fits 👍', () => director.feedback('up'), ['喜欢', '合适']);
-  command('dislike', 'AI 导演 Plus：不合适，换一个 👎', 'AI director Plus: does not fit, pick another 👎', () => director.feedback('down'), ['不喜欢', '换']);
-  command('redecide', 'AI 导演 Plus：重新挑选模式', 'AI director Plus: pick again', () => director.decideNow({ force: true }), ['重新']);
-  command('rebrief', 'AI 导演 Plus：重新理解整首歌', 'AI director Plus: re-analyse the song', () => director.decideNow({ force: true, rebrief: true }), ['重新', '分析']);
-  command('test', 'AI 导演 Plus：测试连接', 'AI director Plus: test connection', async () => {
+  command('decide', '全域导演：为这首歌决策', 'All-Mode director: decide this song', () => director.decideNow());
+  command('like', '全域导演：这个模式合适 👍', 'All-Mode director: this fits 👍', () => director.feedback('up'), ['喜欢', '合适']);
+  command('dislike', '全域导演：不合适，换一个 👎', 'All-Mode director: does not fit, pick another 👎', () => director.feedback('down'), ['不喜欢', '换']);
+  command('redecide', '全域导演：重新挑选模式', 'All-Mode director: pick again', () => director.decideNow({ force: true }), ['重新']);
+  command('rebrief', '全域导演：重新理解整首歌', 'All-Mode director: re-analyse the song', () => director.decideNow({ force: true, rebrief: true }), ['重新', '分析']);
+  command('test', '全域导演：测试连接', 'All-Mode director: test connection', async () => {
     const report = await director.testConnection();
     if (report.chatError) return `连接失败：${report.chatError}`;
     if (!report.chat) return report.modelsError ? `获取模型失败：${report.modelsError}` : `连接正常，可用模型 ${report.models?.length ?? 0} 个，请在设置里填模型名`;
@@ -3434,15 +3434,15 @@ export default async function activate(folium) {
   let evalCommand = null;
   const syncEvalCommand = () => {
     if (settings().devTools && !evalCommand) {
-      evalCommand = command('evaluate', 'AI 导演 Plus：运行评测集', 'AI director Plus: run the evaluation set', () => evaluator.evaluate(), ['评测', 'eval']);
+      evalCommand = command('evaluate', '全域导演：运行评测集', 'All-Mode director: run the evaluation set', () => evaluator.evaluate(), ['评测', 'eval']);
     } else if (!settings().devTools && evalCommand) {
       evalCommand.unregister();
       evalCommand = null;
     }
   };
   syncEvalCommand();
-  command('restore', 'AI 导演 Plus：恢复原来的设置', 'AI director Plus: restore my settings', () => director.restore(), ['恢复', '还原']);
-  command('open', 'AI 导演 Plus：打开面板', 'AI director Plus: open panel', () => {
+  command('restore', '全域导演：恢复原来的设置', 'All-Mode director: restore my settings', () => director.restore(), ['恢复', '还原']);
+  command('open', '全域导演：打开面板', 'All-Mode director: open panel', () => {
     folium.ui.openPlayerPanel(PANEL_ID);
     return '已打开';
   }, ['面板']);
