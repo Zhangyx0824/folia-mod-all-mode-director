@@ -765,6 +765,51 @@ const createStore = (storage, log) => {
     count: async () => (await loadIndex()).length,
     /** Song keys, most recent first. */
     keys: async () => [...(await loadIndex())],
+    /*
+     * Takes songs another install already paid for (src/import.mjs). Only fills
+     * what is missing: a brief or decision this install already has is never
+     * overwritten. Imported songs go to the end of the index — they are older
+     * than what is here — and the cap drops the oldest as it always does.
+     */
+    adoptSongs: async (entries) => {
+      const keys = await loadIndex();
+      const result = { briefs: 0, decisions: 0, skipped: 0 };
+      for (const entry of entries ?? []) {
+        if (!entry?.key) continue;
+        const existing = (await getSong(entry.key)) ?? {};
+        const patch = {};
+        if (entry.b && !entry.b.summary) entry.b = null;
+        if (entry.b && !existing.b) {
+          patch.b = compactBrief(entry.b);
+          patch.bAt = Number(entry.at) || Date.now();
+          result.briefs += 1;
+        }
+        const hasPlan = existing.d && typeof existing.d === 'object';
+        const hasOwnPlan = existing.u && typeof existing.u === 'object';
+        if (entry.d && !hasPlan && !hasOwnPlan) {
+          patch.d = {
+            mode: entry.d.mode,
+            params: entry.d.params ?? {},
+            ...(entry.d.fx && Object.keys(entry.d.fx).length > 0 ? { fx: entry.d.fx } : {}),
+            reason: String(entry.d.reason ?? '').slice(0, REASON_MAX),
+            confidence: Number(entry.d.confidence) || 0,
+            top: Array.isArray(entry.d.top) ? entry.d.top : [],
+            at: Number(entry.d.at) || Number(entry.at) || Date.now(),
+          };
+          result.decisions += 1;
+        }
+        if (Object.keys(patch).length === 0) {
+          result.skipped += 1;
+          continue;
+        }
+        await safeSet(`${SONG_PREFIX}${entry.key}`, { ...existing, ...patch });
+        if (!keys.includes(entry.key)) keys.push(entry.key);
+      }
+      const evicted = keys.splice(MAX_SONGS);
+      await Promise.all(evicted.map((key) => storage.delete(`${SONG_PREFIX}${key}`)));
+      await safeSet(INDEX_KEY, keys);
+      return result;
+    },
     get: (key) => storage.get(key),
     set: (key, value) => safeSet(key, value),
     compactBrief,
@@ -1434,6 +1479,21 @@ const forgetGenerated = (store) => {
   store.set('modeProfiles', {}).catch(() => {});
 };
 
+/** Takes stored profiles of another install, for modes nothing describes here yet. */
+const adoptGenerated = (stored, store) => {
+  let taken = 0;
+  for (const [modeId, entry] of Object.entries(stored && typeof stored === 'object' ? stored : {})) {
+    if (!entry?.p || curatedProfile(modeId) || state.generated.has(modeId)) continue;
+    state.generated.set(modeId, entry);
+    taken += 1;
+  }
+  if (taken > 0) {
+    state.loaded = Object.fromEntries(state.generated);
+    store.set('modeProfiles', state.loaded).catch(() => {});
+  }
+  return taken;
+};
+
 return {
   MOD_MODE_PROFILES,
   TAGS,
@@ -1447,6 +1507,7 @@ return {
   undescribedModes,
   describeAll,
   acceptGenerated,
+  adoptGenerated,
   forgetGenerated,
   skeletonProfile,
 };
@@ -2113,6 +2174,90 @@ const describeItem = (item, nameOf = (mode) => mode) => {
 return { TASTE_VERSION, TASTE_MAX, emptyTaste, normalizeTaste, briefPrint, similarity, addFeedback, modeScores, tasteBias, similarExamples, tasteSummary, describeItem };
 })();
 
+// ---- src/import.mjs
+const __import = (() => {
+// Takes what another lyric-director mod (or an earlier install of this one) has
+// already paid the model for: the per-song brief and decision, the taste list,
+// the mode profiles. A mod only ever sees its own data folder, so the user picks
+// the other mod's `mod-data.json` in a dialog and the host hands us a
+// folia-mod:// URL to read (folium.ui.pickFile).
+//
+// Two shapes exist in the wild:
+//   this one        song:<source>:<id>              -> { b: brief, bAt, d: decision, u: userChoice }
+//   the first one   decisions:online:<source>:<id>  -> { mode, params, reason, at }   (no brief)
+// The older decision is still worth taking: it saves the decide call, and song
+// metadata plus lyrics still cost one brief the first time that song plays.
+
+const SONG_PREFIX = 'song:';
+const LEGACY_PREFIX = 'decisions:';
+
+const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/** `online:qq:123` -> `qq:123`; anything else is left as it is. */
+const modernKey = (legacyKey) => {
+  const parts = String(legacyKey).split(':');
+  return parts[0] === 'online' && parts.length >= 3 ? parts.slice(1).join(':') : String(legacyKey);
+};
+
+/** One song out of an entry of either shape, or null when it holds no memory. */
+const songOf = (key, value) => {
+  if (!isObject(value)) return null;
+  if (key.startsWith(SONG_PREFIX)) {
+    const brief = isObject(value.b) && value.b.summary ? value.b : null;
+    const plan = isObject(value.d) && typeof value.d.mode === 'string'
+      ? value.d
+      : isObject(value.u) && typeof value.u.mode === 'string'
+        ? { mode: value.u.mode, params: value.u.params ?? {}, fx: value.u.fx, reason: '你以前手动选过', confidence: 0, at: value.u.at }
+        : null;
+    if (!brief && !plan) return null;
+    return { key: key.slice(SONG_PREFIX.length), b: brief, d: plan, at: Number(value.bAt ?? value.d?.at ?? value.u?.at) || 0 };
+  }
+  if (key.startsWith(LEGACY_PREFIX)) {
+    const mode = typeof value.mode === 'string' ? value.mode : '';
+    if (!mode) return null;
+    return {
+      key: modernKey(key.slice(LEGACY_PREFIX.length)),
+      b: null,
+      d: {
+        mode,
+        params: isObject(value.params) ? value.params : {},
+        reason: String(value.reason ?? '').slice(0, 60),
+        confidence: 0,
+        at: Number(value.at) || 0,
+      },
+      at: Number(value.at) || 0,
+    };
+  }
+  return null;
+};
+
+/** What a picked file holds, in this mod's shapes; null when it is not one of ours. */
+const parse = (raw) => {
+  if (!isObject(raw)) return null;
+  const songs = [];
+  let legacy = 0;
+  let noBrief = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    const song = songOf(key, value);
+    if (!song) continue;
+    if (key.startsWith(LEGACY_PREFIX)) legacy += 1;
+    if (!song.b) noBrief += 1;
+    songs.push(song);
+  }
+  const taste = isObject(raw.taste) && Array.isArray(raw.taste.items) ? raw.taste : null;
+  const modeProfiles = isObject(raw.modeProfiles) ? raw.modeProfiles : null;
+  const recent = Array.isArray(raw.recent)
+    ? raw.recent.filter((mode) => typeof mode === 'string')
+    : Array.isArray(raw.recentModes)
+      ? raw.recentModes.filter((mode) => typeof mode === 'string')
+      : null;
+  if (songs.length === 0 && !taste && !modeProfiles && !recent) return null;
+  return { songs, taste, modeProfiles, recent, legacy, noBrief };
+};
+
+return { parse };
+})();
+
 // ---- src/director.mjs
 const __director = (() => {
 // The main flow: song changes -> memory or (brief -> local ranking -> decision)
@@ -2124,7 +2269,8 @@ const { buildSongContext, cleanLines, songKeyOf } = __song_context;
 const { BRIEF_SYSTEM, buildBriefUser, DECIDE_SYSTEM, buildDecideUser, TUNE_SYSTEM, buildTuneUser, DESCRIBE_SYSTEM, buildDescribeUser } = __prompts;
 const { rankModes } = __ranker;
 const { sanitizeParams, sanitizeEffects, specFor } = __params;
-const { noteModes, nameOf: catalogName, profileOf, isModMode, undescribedModes, describeAll, loadGenerated, acceptGenerated } = __catalog;
+const { noteModes, nameOf: catalogName, profileOf, isModMode, undescribedModes, describeAll, loadGenerated, acceptGenerated, adoptGenerated } = __catalog;
+const { parse: parseImport } = __import;
 const { chatJson, testConnection } = __llm;
 const { addFeedback, briefPrint, describeItem, emptyTaste, normalizeTaste, similarExamples, tasteBias, tasteSummary } = __taste;
 const { baseUrlFor, isLocalUrl, thinkingMethodFor, THINKING_OFF } = __providers;
@@ -2483,6 +2629,87 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
     return `已重新认识 ${written.length} 个模组模式：${written.map((item) => item.name).join('、')}`;
   };
 
+  // ------------------------------------------------------------ importing
+
+  /*
+   * A mod only sees its own data folder, so the other install's preferences come
+   * in through a file the user picks (folium.ui.pickFile). Everything is merged
+   * as missing-only: a brief or decision this install already paid for stands.
+   * The point is the saved calls — a brief that is already written is one less
+   * song-analysis request, a decision one less pick.
+   */
+  let lastImport = null; // what the last import did, for the panel
+
+  const importPreferences = async () => {
+    if (!folium.ui?.pickFile) return '这个 Folia 版本不支持选文件（需要 Folium 1.9+）';
+    const picked = await folium.ui.pickFile({ accept: 'any' });
+    if (!picked?.url) return '没有选择文件';
+    let raw;
+    try {
+      const response = await fetch(picked.url);
+      const body = await response.text();
+      raw = JSON.parse(body);
+    } catch (error) {
+      lastImport = { ok: false, at: Date.now(), message: `读不了 ${picked.name ?? '这个文件'}` };
+      emit();
+      return `读不了 ${picked.name ?? '这个文件'}：${String(error?.message ?? error)}`;
+    }
+    const found = parseImport(raw);
+    if (!found) {
+      lastImport = { ok: false, at: Date.now(), message: '这个文件里没有可用的记忆' };
+      emit();
+      return '这个文件里没有可用的记忆（既不是本模组的数据文件，也没有 decisions / song 记录）';
+    }
+    // Decisions for a mode this player no longer has would only be rejected later.
+    const available = new Set(host.listModes().map((mode) => mode.id));
+    const usable = found.songs
+      .filter((song) => !song.d || available.has(song.d.mode))
+      .map((song) => ({ ...song, d: song.d && available.has(song.d.mode) ? { ...song.d, params: sanitizeParams(song.d.mode, song.d.params) } : null }))
+      .filter((song) => song.b || song.d);
+    const adopted = await store.adoptSongs(usable);
+
+    let profiles = 0;
+    if (found.modeProfiles) {
+      await loadGenerated(store);
+      profiles = adoptGenerated(found.modeProfiles, store);
+    }
+    // Taste and the recent-mode list are only taken when this install has none:
+    // they are small, and what the user taught this install is the better guess.
+    let tasteTaken = 0;
+    if (found.taste && taste.items.length === 0) {
+      taste = normalizeTaste(found.taste);
+      tasteTaken = taste.items.length;
+      await store.set('taste', taste).catch(() => {});
+    }
+    if (found.recent && recentModes.length === 0) {
+      recentModes = found.recent.slice(0, RECENT_MAX);
+      await store.set('recent', recentModes).catch(() => {});
+    }
+
+    const pieces = [
+      adopted.briefs > 0 ? `${adopted.briefs} 首的歌曲理解` : '',
+      adopted.decisions > 0 ? `${adopted.decisions} 首的模式选择` : '',
+      profiles > 0 ? `${profiles} 个模式画像` : '',
+      tasteTaken > 0 ? `${tasteTaken} 条口味` : '',
+    ].filter(Boolean);
+    const skipped = adopted.skipped > 0 ? `（${adopted.skipped} 首这里已经有了，保持原样）` : '';
+    const message = pieces.length > 0
+      ? `已从 ${picked.name ?? '所选文件'} 同步：${pieces.join('、')}${skipped}`
+      : `这个文件里的记录这里都已经有了${skipped}`;
+    lastImport = {
+      ok: pieces.length > 0,
+      at: Date.now(),
+      message,
+      briefs: adopted.briefs,
+      decisions: adopted.decisions,
+      profiles,
+      noBrief: usable.filter((song) => song.d && !song.b).length,
+    };
+    log.info('已同步旧模组的偏好', { briefs: adopted.briefs, decisions: adopted.decisions, profiles, skipped: adopted.skipped });
+    emit();
+    return message;
+  };
+
   const think = async (job, { song, key, lines, durationSeconds, theme, entry, force = false, rebrief = false, persist = true, recent = recentModes, avoid = null }) => {
     const values = settings();
     let brief = !rebrief ? entry.b : null;
@@ -2762,6 +2989,10 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
     modesView,
     /** Ask the AI again about the modes installed mods contribute. */
     redescribeMods,
+    /** Take another install's preferences from a file the user picks (panel). */
+    importPreferences,
+    /** What the last import did, for the panel. */
+    importView: () => lastImport,
     start: async () => {
       totals = { ...totals, ...((await store.get('stats')) ?? {}) };
       recentModes = (await store.get('recent')) ?? [];
@@ -3154,6 +3385,7 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
       }
     }
     view.append(el('div', `累计：${totals.calls} 次调用，输入 ${totals.input} / 输出 ${totals.output} token${money(totals.cost)}`, 'muted'));
+    renderImport();
     renderModes();
     renderTaste(values);
     renderEval();
@@ -3195,6 +3427,45 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
     const row = el('div', '', 'row');
     row.append(button('让 AI 重新认识这些模式', () => director.redescribeMods()));
     modesBox.append(row);
+  };
+
+  /* Preferences another install already paid for. A mod cannot open another
+   * mod's data folder, so the user picks the file once (folium.ui.pickFile) and
+   * the director merges whatever this install is missing. */
+  const importBox = document.createElement('div');
+  root.insertBefore(importBox, modesBox);
+  const renderImport = () => {
+    importBox.replaceChildren();
+    importBox.append(el('h3', '同步旧模组的偏好'));
+    importBox.append(el('div', '以前用「AI 歌词动画导演」，或这个模组的旧 id 时，算过的歌曲理解和模式选择可以直接搬过来：已经理解过的歌少一次请求，选过的歌少一次挑选。在弹出的文件对话框里选旧模组的数据文件 —— 设置 → 模组 → 打开数据目录能看到，通常是 mod-data.json。', 'muted'));
+    const out = el('div', '', 'muted');
+    const pick = document.createElement('button');
+    pick.textContent = '选择旧模组的数据文件…';
+    pick.addEventListener('click', async () => {
+      pick.disabled = true;
+      out.textContent = '等你在对话框里选文件…';
+      try {
+        out.textContent = String(await director.importPreferences());
+      } catch (error) {
+        out.textContent = `出错：${error?.message ?? error}`;
+      }
+      pick.disabled = false;
+    });
+    const row = el('div', '', 'row');
+    row.append(pick);
+    importBox.append(row, out);
+    const last = director.importView?.();
+    if (last?.message) {
+      importBox.append(el('div', last.message, 'muted'));
+      // A stored decision is applied straight from memory: no brief, no ranking,
+      // no call — neither on play nor when preparing the next song.
+      if (last.decisions > 0) {
+        importBox.append(el('div', `这 ${last.decisions} 首带选择的歌以后直接套用旧结果：播放和提前准备都不再发请求（代价是面板里看不到它们的歌曲简报）。`, 'muted'));
+      }
+      if (last.briefs > 0) {
+        importBox.append(el('div', `这 ${last.briefs} 首只有歌曲理解的歌，下次播放会省掉“理解这首歌”那一步，直接用这份简报挑选。`, 'muted'));
+      }
+    }
   };
 
   /* M5: what has been learnt, newest first, with a way to start over. */

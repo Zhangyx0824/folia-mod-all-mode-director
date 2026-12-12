@@ -11,7 +11,9 @@
 //      from the live list, described once, and applied;
 //   6. with "describe mod modes" off, a new mode is left undescribed but is
 //      still choosable;
-//   7. the panel lists the mod modes and says whether each one is described.
+//   7. the panel lists the mod modes and says whether each one is described;
+//   8. another install's preferences are imported from a file the user picks,
+//      filling only what is missing and dropping modes this player lacks.
 //
 //   node test/smoke.mjs
 //
@@ -73,11 +75,14 @@ const hostModes = () => [
 
 const makeHost = () => {
   const data = new Map();
-  const calls = { setMode: [], setTuning: [], setBeatEffects: [], fetch: [], toast: [] };
+  const calls = { setMode: [], setTuning: [], setBeatEffects: [], fetch: [], toast: [], pickFile: [] };
   const state = { mode: 'classic', tunings: {}, effects: [] };
   const events = new Map();
   const commands = new Map();
-  const picks = { mode: 'mod:unknown-mod:sparkle', params: {} };
+  const picks = {
+    mode: 'mod:unknown-mod:sparkle', params: {},
+    file: { url: 'folia-mod://_files/tok/legacy-mod-data.json', name: 'mod-data.json', size: 900 },
+  };
   let panel = null;
   let section = null;
 
@@ -122,7 +127,15 @@ const makeHost = () => {
     host: { folium: { major: 1, minor: 10 }, folia: '0.8.0' },
     env: { context: 'main' },
     log: { info: () => {}, warn: () => {}, error: () => {} },
-    ui: { toast: (text) => calls.toast.push(String(text)), openPlayerPanel: () => {} },
+    ui: {
+      toast: (text) => calls.toast.push(String(text)),
+      openPlayerPanel: () => {},
+      // The user picks a file; the host hands the mod a URL to read.
+      pickFile: async (options) => {
+        calls.pickFile.push(options ?? {});
+        return picks.file;
+      },
+    },
     events: { on: (name, fn) => { events.set(name, fn); return () => events.delete(name); } },
     lyrics: { getLines: () => lyrics },
     secrets: { get: async () => 'test-key', subscribe: () => () => {} },
@@ -312,6 +325,59 @@ const main = async () => {
   assert.ok(text.includes('闪烁'), 'the panel lists the described mod mode');
   assert.ok(text.includes('AI 已认识') || text.includes('还没描述'), 'the panel says whether a mode is described');
   if (typeof stop === 'function') stop();
+
+  // ---- 8. importing another install's preferences (a file the user picks)
+  //      Both shapes in the wild: `song:` (brief + decision) and the first
+  //      build's `decisions:online:...` (decision only). Missing-only merge:
+  //      what this install already paid for stays, a mode this player no longer
+  //      offers is dropped.
+  const legacy = {
+    'decisions:online:qq:111111': {
+      mode: 'tempera', params: { cameraIntensity: 1.2 }, reason: '以前的理由', at: 1700000000000,
+    },
+    'decisions:online:qq:333333': { mode: 'ghost-mode', params: {}, reason: '这个模式已经没了', at: 1700000001000 },
+    'song:qq:444444': {
+      b: { summary: '搬过来的歌曲理解', mood: ['温柔'], tags: ['抒情'], arc: '', contrast: '', imagery: [], energy: { overall: 0.3 }, visual: { motion: 0.3, density: 0.4, warmth: 0.7, space: 0.4, story: 0.6 }, known: true, confidence: 0.8 },
+      bAt: 1700000002000,
+      d: { mode: 'classic', params: {}, reason: '搬过来的选择', confidence: 0.7, at: 1700000002000 },
+    },
+    // The song on screen: already decided here, must not be overwritten.
+    'song:qq:424242': { b: { summary: '不该覆盖' }, d: { mode: 'mod:huajian:stage', reason: '不该覆盖' } },
+    modeProfiles: {
+      'mod:later-mod:prism': { label: '棱镜', at: 1700000003000, p: { name: '棱镜', host: '搬过来的画像', axes: { motion: 0.5, density: 0.5, warmth: 0.5, space: 0.5, story: 0.5 }, energy: [0, 1], fit: [], avoid: [], keywords: [], knobs: {}, penalty: 0, source: 'ai' } },
+      'mod:unknown-mod:sparkle': { label: '闪烁', at: 1700000003000, p: { name: '闪烁', host: '不该覆盖', axes: { motion: 0, density: 0, warmth: 0, space: 0, story: 0 }, energy: [0, 1], fit: [], avoid: [], keywords: [], knobs: {}, penalty: 0, source: 'ai' } },
+    },
+    taste: { v: 1, items: [{ k: 'qq:555555', kind: 'up', to: 'nebbia', t: '', at: 1700000004000 }] },
+    recentModes: ['tempera', 'classic'],
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.ok(String(url).startsWith('folia-mod://_files/'), `the picked file is read through its URL (${url})`);
+    return { ok: true, status: 200, text: async () => JSON.stringify(legacy) };
+  };
+  try {
+    const pick = [...container.querySelectorAll('button')].find((node) => node.textContent.includes('选择旧模组的数据文件'));
+    assert.ok(pick, 'the panel offers the import button');
+    pick.click();
+    await sleep(300);
+    assert.equal(host.calls.pickFile.length, 1, 'the file dialog was opened once');
+    const imported = host.data.get('song:qq:111111');
+    assert.ok(imported?.d, 'a decision-only song is taken');
+    assert.equal(imported.d.mode, 'tempera', 'the old decision keeps its mode');
+    assert.equal(imported.d.params.cameraIntensity, 1.2, 'its parameters are kept');
+    assert.ok(!imported.b, 'it has no brief, so the first play still understands the song');
+    assert.ok(!host.data.get('song:qq:333333'), 'a decision for a mode this player lacks is dropped');
+    const both = host.data.get('song:qq:444444');
+    assert.ok(both?.b && both?.d, 'a brief and a decision come together when the file has both');
+    const onScreen = host.data.get('song:qq:424242');
+    assert.notEqual(onScreen?.b?.summary, '不该覆盖', 'a song this install already knows is not overwritten');
+    assert.equal(host.data.get('modeProfiles')['mod:later-mod:prism']?.p?.host, '搬过来的画像', 'an undescribed mode takes the imported profile');
+    assert.notEqual(host.data.get('modeProfiles')['mod:unknown-mod:sparkle']?.p?.host, '不该覆盖', 'a profile this install wrote is not overwritten');
+    const text2 = container.textContent;
+    assert.ok(/已从|都已经有了/.test(text2), `the panel reports the import (${text2.slice(-160)})`);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 
   dispose();
   console.log('smoke: ok');
