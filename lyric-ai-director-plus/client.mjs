@@ -384,7 +384,7 @@ const paramKindOf = (info) => (info?.type === 'number' ? 'number' : info?.type =
 
 /** Turns the host's tuning schema into the same shape MODE_PARAMS uses. */
 const registerHostParams = (mode, tuning) => {
-  if (MODE_PARAMS[mode] || !tuning || typeof tuning !== 'object') return false;
+  if (MODE_PARAMS[mode] || HOST_PARAMS[mode] || !tuning || typeof tuning !== 'object') return false;
   const params = {};
   for (const [key, info] of Object.entries(tuning)) {
     const kind = paramKindOf(info);
