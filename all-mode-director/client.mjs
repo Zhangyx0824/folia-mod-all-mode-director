@@ -3253,8 +3253,9 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
    * render is held back while a pointer is down, and an action disables its own
    * button so a second click cannot start the same call again. */
   let pointerDown = false;
+  let pointerDownAt = 0;
   let renderPending = false;
-  const onPointerDown = () => { pointerDown = true; };
+  const onPointerDown = () => { pointerDown = true; pointerDownAt = Date.now(); };
   const onPointerUp = () => {
     if (!pointerDown) return;
     pointerDown = false;
@@ -3338,6 +3339,9 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
   };
 
   const render = (force = false) => {
+    // A press that never sees its pointerup (dragged out of the window, or the
+    // host swallowed it) must not freeze the panel for good.
+    if (pointerDown && Date.now() - pointerDownAt > 2000) pointerDown = false;
     if (pointerDown) { renderPending = true; return; }
     const sig = signature();
     if (!force && sig !== null && sig === lastSignature) return;
