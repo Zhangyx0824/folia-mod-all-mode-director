@@ -1,14 +1,16 @@
-# 全域动画导演 1.0.0（本地增强版）
+# 全域动画导演 1.0.0（All-Mode Lyric Director）
 
-上游：`wittyfunn` 基于 `duoduo1232/lyric-ai-director`（MIT）。本仓库是上游 1.1.0 的本地分支，
-只改了一件事：**候选不再只有「官方收录的那几个模式」，而是播放器里现在能用的全部歌词动画模式**。
+> **来源与署名**：本模组是衍生作品，不是从零原创。
+> `duoduo1232/lyric-ai-director`（MIT）→ `wittyfunn` 的「AI 歌词动画导演 Plus」
+> （`lyric-ai-director-plus` 1.1.0，MIT）→ **本版 `all-mode-director`**（作者 `pomepii`）。
+> 改动只有一件事：**候选不再只有「官方收录的那几个模式」，而是播放器里现在能用的全部歌词动画模式。**
 
 作为一个**独立模组**发布：`id` 是 `all-mode-director`、`author` 是 `pomepii`、版本从 `1.0.0` 起算，
 显示名「全域动画导演」（英文 All-Mode Lyric Director），与上游 `lyric-ai-director-plus` 不共享 id，
 装在同一台机器上也不会互相覆盖。
 
-衍生关系如实写在 `mod.json` 的 `description` 里，`LICENSE` 也保留了上游两处版权行——MIT 要求
-保留原版权声明，删掉不合规。
+衍生关系如实写在 `mod.json` 的 `description` 末尾，`LICENSE` 也保留了两处上游版权行并新增本版版权——
+MIT 要求保留原版权声明，删掉不合规。上架提交的完整署名说明见 `SUBMISSION.md`。
 
 ## 改了什么
 
