@@ -2284,22 +2284,36 @@ const SETTLE_MS = 8000; // a manual mode counts as taste once the user stays on 
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/* Is `pos` (seconds) a moment where switching will not cut a sung line? M0: a
- * switch is a hard cut with a 90-270 ms hitch, so only before the first line or
- * inside a real gap between lines. */
+/* Is `pos` (seconds) a moment where switching will not cut a sung line? A
+ * switch is a hard cut with a 90-270 ms hitch, so the line boundaries are what
+ * we wait for: the silence after a line, and the instant a new line starts.
+ *
+ * 1.2.x only accepted a gap of 1.5 s or more (and 0.8 s left before the next
+ * line), which almost no song has: measured on 3 s lines with 0.4 s gaps just
+ * 1.5 % of playback qualified — in practice "wait for a gap" meant "wait until
+ * the last line of the song", so the panel sat on 等歌词空隙 for minutes and the
+ * feature looked broken. */
+const SAFE_EDGE = 0.35; // how far past a line boundary still reads as "the line changed"
+
 const isSafeMoment = (lines, pos) => {
-  const timed = lines.filter((line) => Number.isFinite(line.startTime) && Number.isFinite(line.endTime));
+  const timed = (lines ?? [])
+    .filter((line) => Number.isFinite(line?.startTime) && Number.isFinite(line?.endTime))
+    .sort((a, b) => a.startTime - b.startTime);
   if (timed.length === 0) return true;
-  if (pos < timed[0].startTime - 0.4) return true;
+  if (pos < timed[0].startTime - 0.4) return true; // still the intro
   for (let i = 0; i < timed.length; i += 1) {
     const line = timed[i];
     const next = timed[i + 1];
-    if (pos >= line.startTime - 0.2 && pos < line.endTime + 0.2) return false;
-    if (next && pos >= line.endTime && pos < next.startTime) {
-      return next.startTime - line.endTime >= 1.5 && next.startTime - pos >= 0.8;
+    if (pos < line.startTime - 0.05) return true; // between the previous line and this one
+    if (pos <= line.startTime + SAFE_EDGE) return true; // just moved on to this line
+    if (pos >= line.endTime - 0.05) {
+      if (pos <= line.endTime + SAFE_EDGE) return true; // this line just finished
+      if (!next || pos < next.startTime) return true; // silence before the next line
+      continue; // already inside the next line: let it decide
     }
+    return false; // mid-line
   }
-  return pos >= timed[timed.length - 1].endTime + 0.2;
+  return true; // after the last line
 };
 
 const createDirector = ({ folium, host, store, settings, onChange }) => {
@@ -2540,10 +2554,16 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
 
   /* Waits for a moment that will not cut a sung line, then applies. Nothing to
    * wait for when the player already shows this choice, or while it is paused
-   * (a switch on a still frame interrupts nothing). */
+   * (a switch on a still frame interrupts nothing). A song whose timings are
+   * broken (online LRC that drifts, one huge "line" of instrumental) can stay
+   * "mid-line" for a long time; after SAFE_WAIT_MAX_MS it goes anyway — a mode
+   * that never changes is the worse bug. */
+  const SAFE_WAIT_MAX_MS = 8000;
+
   const applyWhenSafe = async (gen, target, decision, phaseDone, { manual = false } = {}) => {
     const lines = cleanLines(target.lines ?? (lastLyrics.key === target.key ? lastLyrics.lines : folium.lyrics.getLines()));
     let waited = false;
+    const startedAt = Date.now();
     for (;;) {
       if (gen !== generation || disposed || (target.userOverrode && !manual)) return false;
       if (manual && host.currentMode() !== decision.mode) return false; // the user moved on
@@ -2551,6 +2571,10 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
       if (!song) return false;
       if (host.shows(decision.mode, settings().applyParams ? decision.params : null, beatFxOn() ? decision.fx : null)) break;
       if (state !== 'playing' || isSafeMoment(lines, position)) break;
+      if (Date.now() - startedAt >= SAFE_WAIT_MAX_MS) {
+        log.info('一直等不到歌词空隙（歌词时间轴可能不准），先切过去', { waitedMs: Date.now() - startedAt });
+        break;
+      }
       if (!waited) {
         waited = true;
         setPhase(target, 'waiting-gap', '等歌词空隙再切换，避免唱到一半换画面');
@@ -2562,7 +2586,6 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
     setPhase(target, phaseDone);
     return true;
   };
-
   // ------------------------------------------------------------ deciding
 
   /*
@@ -3083,12 +3106,16 @@ const createDirector = ({ folium, host, store, settings, onChange }) => {
       if (from !== mode) await remember(target, 'switch', { from, to: mode });
       setPhase(target, 'user', `你换成了 ${nameOf(mode)}，本首不再自动切换`);
       prepareNext();
-      busy = tuneManual(target, mode).finally(() => { busy = null; });
-      const tuned = await busy;
+      // Tuning costs a call and can take tens of seconds on a slow model. It
+      // must not hold `busy`: that is what made the second "换成" answer
+      // "正在决策中" and look like a dead button. Switching again is allowed
+      // any time, and the tuning it abandons bails out on its own
+      // (target.userMode !== mode).
+      tuneManual(target, mode).catch(() => {});
       const notes = [];
-      if (tuned) notes.push('AI 已按这首歌调好参数');
       if (from && from !== mode && settings().learnTaste) notes.push('已记进口味');
-      return `已换成 ${nameOf(mode)}${notes.length ? `，${notes.join('，')}` : ''}`;
+      notes.push('正在按这首歌调参数');
+      return `已换成 ${nameOf(mode)}，${notes.join('，')}`;
     },
     getTaste: () => ({ items: taste.items, summary: summaryText() }),
     clearTaste: async () => {
@@ -3198,15 +3225,37 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
   root.append(view, actions, result, testOut, evalBox);
   container.append(style, root);
 
+  /* Buttons are rebuilt on every render, so a press that spans a render loses
+   * its click (the node under the pointer is replaced between mousedown and
+   * mouseup). The scene is rebuilt only when the state really changed, a
+   * render is held back while a pointer is down, and an action disables its own
+   * button so a second click cannot start the same call again. */
+  let pointerDown = false;
+  let renderPending = false;
+  const onPointerDown = () => { pointerDown = true; };
+  const onPointerUp = () => {
+    if (!pointerDown) return;
+    pointerDown = false;
+    if (renderPending) { renderPending = false; render(true); }
+  };
+  document.addEventListener('pointerdown', onPointerDown, true);
+  document.addEventListener('pointerup', onPointerUp, true);
+  document.addEventListener('pointercancel', onPointerUp, true);
+
   const button = (label, run) => {
     const node = document.createElement('button');
     node.textContent = label;
     node.addEventListener('click', async () => {
+      if (node.disabled) return;
+      node.disabled = true;
       result.textContent = '进行中…';
       try {
         result.textContent = String(await run());
       } catch (error) {
         result.textContent = `出错：${error?.message ?? error}`;
+      } finally {
+        node.disabled = false;
+        render(true);
       }
     });
     return node;
@@ -3248,7 +3297,29 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
     return node;
   };
 
-  const render = () => {
+  /* Cheap "did anything change" key: rebuilding the DOM for an unchanged scene
+   * is what made clicks disappear. `null` (a state we cannot stringify) means
+   * "always rebuild", the old behaviour. */
+  let lastSignature = null;
+  const signature = () => {
+    try {
+      return JSON.stringify([
+        director.getState(),
+        settings(),
+        director.getTaste?.().items?.length ?? -1,
+        director.importView?.() ?? null,
+        director.modesView?.().undescribed ?? -1,
+      ]);
+    } catch (error) {
+      return null;
+    }
+  };
+
+  const render = (force = false) => {
+    if (pointerDown) { renderPending = true; return; }
+    const sig = signature();
+    if (!force && sig !== null && sig === lastSignature) return;
+    lastSignature = sig;
     const { current, next, totals, beat } = director.getState();
     view.replaceChildren();
     const values = settings();
@@ -3434,37 +3505,43 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
    * the director merges whatever this install is missing. */
   const importBox = document.createElement('div');
   root.insertBefore(importBox, modesBox);
+  // Built once: the pick button must survive a re-render, otherwise the dialog
+  // it opened finishes with no button (and no output line) left to update.
+  importBox.append(el('h3', '同步旧模组的偏好'));
+  importBox.append(el('div', '以前用「AI 歌词动画导演」，或这个模组的旧 id 时，算过的歌曲理解和模式选择可以直接搬过来：已经理解过的歌少一次请求，选过的歌少一次挑选。在弹出的文件对话框里选旧模组的数据文件 —— 设置 → 模组 → 打开数据目录能看到，通常是 mod-data.json。', 'muted'));
+  const importOut = el('div', '', 'muted');
+  const importLast = document.createElement('div');
+  const importPick = document.createElement('button');
+  importPick.textContent = '选择旧模组的数据文件…';
+  importPick.addEventListener('click', async () => {
+    if (importPick.disabled) return;
+    importPick.disabled = true;
+    importOut.textContent = '等你在对话框里选文件…';
+    try {
+      importOut.textContent = String(await director.importPreferences());
+    } catch (error) {
+      importOut.textContent = `出错：${error?.message ?? error}`;
+    } finally {
+      importPick.disabled = false;
+    }
+    render(true);
+  });
+  const importRow = el('div', '', 'row');
+  importRow.append(importPick);
+  importBox.append(importRow, importOut, importLast);
+
   const renderImport = () => {
-    importBox.replaceChildren();
-    importBox.append(el('h3', '同步旧模组的偏好'));
-    importBox.append(el('div', '以前用「AI 歌词动画导演」，或这个模组的旧 id 时，算过的歌曲理解和模式选择可以直接搬过来：已经理解过的歌少一次请求，选过的歌少一次挑选。在弹出的文件对话框里选旧模组的数据文件 —— 设置 → 模组 → 打开数据目录能看到，通常是 mod-data.json。', 'muted'));
-    const out = el('div', '', 'muted');
-    const pick = document.createElement('button');
-    pick.textContent = '选择旧模组的数据文件…';
-    pick.addEventListener('click', async () => {
-      pick.disabled = true;
-      out.textContent = '等你在对话框里选文件…';
-      try {
-        out.textContent = String(await director.importPreferences());
-      } catch (error) {
-        out.textContent = `出错：${error?.message ?? error}`;
-      }
-      pick.disabled = false;
-    });
-    const row = el('div', '', 'row');
-    row.append(pick);
-    importBox.append(row, out);
+    importLast.replaceChildren();
     const last = director.importView?.();
-    if (last?.message) {
-      importBox.append(el('div', last.message, 'muted'));
-      // A stored decision is applied straight from memory: no brief, no ranking,
-      // no call — neither on play nor when preparing the next song.
-      if (last.decisions > 0) {
-        importBox.append(el('div', `这 ${last.decisions} 首带选择的歌以后直接套用旧结果：播放和提前准备都不再发请求（代价是面板里看不到它们的歌曲简报）。`, 'muted'));
-      }
-      if (last.briefs > 0) {
-        importBox.append(el('div', `这 ${last.briefs} 首只有歌曲理解的歌，下次播放会省掉“理解这首歌”那一步，直接用这份简报挑选。`, 'muted'));
-      }
+    if (!last?.message) return;
+    importLast.append(el('div', last.message, 'muted'));
+    // A stored decision is applied straight from memory: no brief, no ranking,
+    // no call — neither on play nor when preparing the next song.
+    if (last.decisions > 0) {
+      importLast.append(el('div', `这 ${last.decisions} 首带选择的歌以后直接套用旧结果：播放和提前准备都不再发请求（代价是面板里看不到它们的歌曲简报）。`, 'muted'));
+    }
+    if (last.briefs > 0) {
+      importLast.append(el('div', `这 ${last.briefs} 首只有歌曲理解的歌，下次播放会省掉“理解这首歌”那一步，直接用这份简报挑选。`, 'muted'));
     }
   };
 
@@ -3530,10 +3607,36 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
     evalOut.textContent = lines.filter(Boolean).join('\n');
   };
 
-  const stop = onRender(render);
-  ctx.every(1000, render);
-  render();
-  return stop;
+  /* A player-panel ctx only carries `locale` / `getTheme` / `subscribe` — the
+   * `every` / `onFrame` clock belongs to visualizer mounts. Calling `every`
+   * here threw inside mount: the panel kept the nodes appended before the
+   * throw, lost its timer, and never handed back a disposer (so the tick kept
+   * rebuilding a view nobody could see). Use it when it is there, a plain timer
+   * otherwise. */
+  const offRender = onRender(render);
+  let offTick = null;
+  try {
+    offTick = typeof ctx?.every === 'function' ? ctx.every(1000, () => render()) : null;
+  } catch (error) {
+    offTick = null;
+  }
+  const tick = offTick ? null : setInterval(() => render(), 1000);
+  let offTheme = null;
+  try {
+    offTheme = typeof ctx?.subscribe === 'function' ? ctx.subscribe(() => render()) : null;
+  } catch (error) {
+    offTheme = null;
+  }
+  render(true);
+  return () => {
+    try { offRender?.(); } catch (error) { /* already gone */ }
+    try { offTick?.(); } catch (error) { /* already gone */ }
+    try { offTheme?.(); } catch (error) { /* already gone */ }
+    if (tick) clearInterval(tick);
+    document.removeEventListener('pointerdown', onPointerDown, true);
+    document.removeEventListener('pointerup', onPointerUp, true);
+    document.removeEventListener('pointercancel', onPointerUp, true);
+  };
 };
 return { mountPanel };
 })();

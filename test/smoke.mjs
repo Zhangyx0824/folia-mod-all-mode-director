@@ -91,6 +91,16 @@ const makeHost = () => {
     { startTime: 4.5, endTime: 9, fullText: '第二句歌词在这里' },
   ];
   const song = { id: '424242', title: '测试曲', artist: '测试歌手', album: '测试专辑', source: 'qq', ref: 'song-a' };
+  // Mutable playback, so a test can hand the director a *playing* song with a
+  // timeline that has real gaps (the paused mock above never waits for one).
+  const play = { song, state: 'paused', position: 0, lines: lyrics };
+  const setSong = (nextSong, { lines: nextLines = [], state: nextState = 'paused', position: pos = 0 } = {}) => {
+    play.song = nextSong;
+    play.state = nextState;
+    play.position = pos;
+    play.lines = nextLines;
+  };
+  const advance = (delta) => { play.position += delta; };
 
   const answer = (system, user = '') => {
     if (system.includes('画像')) {
@@ -137,7 +147,7 @@ const makeHost = () => {
       },
     },
     events: { on: (name, fn) => { events.set(name, fn); return () => events.delete(name); } },
-    lyrics: { getLines: () => lyrics },
+    lyrics: { getLines: () => play.lines },
     secrets: { get: async () => 'test-key', subscribe: () => () => {} },
     storage: {
       get: async (key) => (data.has(key) ? data.get(key) : null),
@@ -145,12 +155,13 @@ const makeHost = () => {
       delete: async (key) => { data.delete(key); },
     },
     playback: {
-      // Paused: a switch on a still frame interrupts nothing, so the director applies at once.
-      getState: () => ({ song, state: 'paused', position: 0, duration: 200, liked: false, canLike: false }),
-      getQueue: ({ offset = 0 } = {}) => ({ items: offset === 0 ? [{ song, index: 0 }] : [], length: 1, currentIndex: 0, kind: 'queue', version: 1 }),
+      // Paused by default: a switch on a still frame interrupts nothing, so the
+      // director applies at once. `setSong` switches it to a playing song.
+      getState: () => ({ song: play.song, state: play.state, position: play.position, duration: 200, liked: false, canLike: false }),
+      getQueue: ({ offset = 0 } = {}) => ({ items: offset === 0 ? [{ song: play.song, index: 0 }] : [], length: 1, currentIndex: 0, kind: 'queue', version: 1 }),
       getLoopMode: () => 'off',
     },
-    omni: { getLyrics: async () => ({ lines: lyrics }) },
+    omni: { getLyrics: async () => ({ lines: play.lines }) },
     registries: {
       settingsSections: {
         register: (def) => {
@@ -211,6 +222,9 @@ const makeHost = () => {
           choices: [{ message: { content: JSON.stringify(answer(system, String(body.messages?.[1]?.content ?? ''))) } }],
           usage: { prompt_tokens: 100, completion_tokens: 50 },
         };
+        // A tuning call takes a while on a real endpoint; a slow one is what
+        // used to lock the panel's "换成" buttons.
+        if (system.includes('用户已经亲自为这首歌选定了')) await sleep(400);
         return {
           ok: true,
           status: 200,
@@ -223,7 +237,7 @@ const makeHost = () => {
     },
   };
 
-  return { folium, calls, data, state, picks, panel: () => panel, commands, section: () => section };
+  return { folium, calls, data, state, picks, panel: () => panel, commands, section: () => section, events, play, setSong, advance };
 };
 
 // --------------------------------------------------------------------- the run
@@ -252,6 +266,29 @@ const main = async () => {
   const mod = await import(`${file}?run=${Date.now()}-${Buffer.from(source).length}`);
   const dispose = await mod.default(host.folium);
   assert.equal(typeof dispose, 'function', 'activate returns a dispose function');
+
+  // ---- 0. the "safe moment" rule: only line boundaries, never mid-line.
+  //      The 1.2.x version wanted a >= 1.5 s gap between lines, which left
+  //      1.5 % of a normal song usable (i.e. only the tail of the song).
+  {
+    const body = source.slice(source.indexOf('const SAFE_EDGE'), source.indexOf('const createDirector'));
+    const isSafeMoment = new Function(`${body}; return isSafeMoment;`)();
+    const pair = [{ startTime: 10, endTime: 13, fullText: 'a' }, { startTime: 13.4, endTime: 16.4, fullText: 'b' }];
+    assert.equal(isSafeMoment(pair, 11.5), false, '唱在一句中间不算安全');
+    assert.equal(isSafeMoment(pair, 13.0), true, '这一句刚唱完算安全');
+    assert.equal(isSafeMoment(pair, 13.2), true, '两句之间的空隙算安全');
+    assert.equal(isSafeMoment(pair, 13.5), true, '刚换到下一句算安全');
+    assert.equal(isSafeMoment(pair, 15), false, '第二句中间不算安全');
+    assert.equal(isSafeMoment(pair, 17), true, '最后一句之后随便切');
+    assert.equal(isSafeMoment([], 5), true, '没有时间轴就不用等');
+
+    const denseLike = [];
+    for (let start = 8, i = 0; i < 12; i += 1, start += 3) denseLike.push({ startTime: start, endTime: start + 2.6, fullText: `l${i}` });
+    let safe = 0;
+    let total = 0;
+    for (let t = 9; t < 42; t += 0.1) { total += 1; if (isSafeMoment(denseLike, t)) safe += 1; }
+    assert.ok(safe / total > 0.2, `3 s 一句、句间 0.4 s 时要有一大段时间可切（实测 ${(safe / total * 100).toFixed(1)}%）`);
+  }
 
   // ---- 1. the live list, with kind and the host's tuning schema
   const modes = host.folium.visualizer.listModes();
@@ -379,11 +416,104 @@ const main = async () => {
     globalThis.fetch = realFetch;
   }
 
+  // ---- 9. a *playing* song with dense lyrics still gets its mode switched.
+  //      The old gap rule asked for a 1.5 s silence between lines, which almost
+  //      no song has, so the director sat on 等歌词空隙 until the last line of
+  //      the song (measured: 1.5 % of playback qualified as safe).
+  const dense = [];
+  let at = 8;
+  for (let i = 0; i < 12; i += 1) {
+    dense.push({ startTime: at, endTime: at + 2.6, fullText: `第 ${i + 1} 句歌词` });
+    at += 3.0; // 0.4 s of silence between lines: the normal case
+  }
+  host.picks.mode = 'mod:huajian:stage';
+  host.picks.params = {};
+  host.setSong(
+    { id: '999999', title: '密集歌词', artist: '测试歌手', album: '测试专辑', source: 'qq', ref: 'song-b' },
+    { lines: dense, state: 'playing', position: 9.2 }, // mid-line
+  );
+  host.calls.setMode.length = 0;
+  host.events.get('playback.songChanged')?.({ song: host.play.song });
+  // The host announces the lyrics right after the song; without it the director
+  // waits for its lyrics timeout before it can rank anything.
+  host.events.get('lyrics.loaded')?.({ song: host.play.song, lines: dense });
+  for (let i = 0; i < 40; i += 1) { // ~2 s of wall clock
+    host.advance(0.1);
+    await sleep(50);
+  }
+  assert.ok(
+    host.calls.setMode.includes('mod:huajian:stage'),
+    `等待歌词空隙不该把切换拖到整首放完（setMode: ${JSON.stringify(host.calls.setMode)}）`,
+  );
+
+  // ---- 10. the panel mounts with the ctx a player-panel tab really gets:
+  //      a frozen { locale, getTheme, subscribe } — no `every`. Asking for it
+  //      blindly threw inside mount, which left the tab half-built and unwired.
+  const panel2 = host.panel();
+  const box = document.createElement('div');
+  document.body.append(box);
+  let stop2;
+  assert.doesNotThrow(() => {
+    stop2 = panel2.mount(box, { locale: 'zh-CN', getTheme: () => ({}), subscribe: () => () => {} });
+  }, '面板在没有 ctx.every 的页签上下文里也要挂得上');
+  assert.ok(box.querySelectorAll('button').length >= 5, '面板按钮都建出来了');
+
+  // ---- 11. an idle panel is not rebuilt: a press that spans a rebuild loses
+  //      its click (the node under the pointer is replaced between mousedown
+  //      and mouseup), which is why buttons "worked once, then stopped".
+  await sleep(400); // let the running decision settle
+  const anchor = box.querySelector('.ad > .row > button');
+  assert.ok(anchor, 'there is an action row');
+  await sleep(1300); // a tick fires in here
+  assert.equal(box.querySelector('.ad > .row > button'), anchor, '状态没变时不该重建按钮');
+
+  // ---- 12. a click still runs and reports, and later clicks are not blocked
+  const resultLine = () => box.querySelector('.ad').children[2]?.textContent ?? '';
+  const decide = [...box.querySelectorAll('.ad > .row > button')].find((node) => node.textContent === '为这首歌决策');
+  assert.ok(decide, 'the decide button is there');
+  decide.click();
+  await sleep(1200);
+  assert.ok(resultLine().length > 0, `点按钮要有回复（得到 ${JSON.stringify(resultLine())}）`);
+  const again = [...box.querySelectorAll('.ad > .row > button')].find((node) => node.textContent === '为这首歌决策');
+  assert.ok(again && !again.disabled, '上一次点完之后按钮要恢复可点');
+  again.click();
+  await sleep(800);
+  assert.ok(resultLine().length > 0, '第二次点同样的按钮也要有回复');
+
+  // ---- 13. "换成" twice in a row. The first click asks the AI to tune the
+  //      mode for this song (slow); holding `busy` for that made every later
+  //      click answer "正在决策中，请稍候" — the button looked dead.
+  const tuneCalls = () => host.calls.fetch.filter((call) => call.system.includes('用户已经亲自为这首歌选定了'));
+  const switchButton = () => [...box.querySelectorAll('.ad table tr')]
+    .filter((row) => /（classic）|（tempera）|（machi）/.test(row.textContent))
+    .map((row) => [...row.querySelectorAll('button')].find((node) => node.textContent === '换成'))
+    .find(Boolean);
+  const tuneBefore = tuneCalls().length;
+  const modeBefore = host.calls.setMode.length;
+  const firstSwitch = switchButton();
+  assert.ok(firstSwitch, '本地打分里有一个自带模式可以手动换');
+  firstSwitch.click();
+  await sleep(80); // the tuning call is still running (mock: 400 ms)
+  const secondSwitch = switchButton();
+  assert.ok(secondSwitch, '换完一个之后还有别的可换');
+  secondSwitch.click();
+  await sleep(700);
+  assert.ok(tuneCalls().length > tuneBefore, '第一次换模式要真的去调参数（否则这个用例没测到锁）');
+  assert.ok(
+    host.calls.setMode.length > modeBefore + 1,
+    `上一次换模式还在调参数时，下一次也要立刻生效（setMode: ${JSON.stringify(host.calls.setMode.slice(modeBefore))}）`,
+  );
+  if (typeof stop2 === 'function') stop2();
+  box.remove();
+
   dispose();
   console.log('smoke: ok');
 };
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+main().then(
+  () => process.exit(0), // a failed assert leaves the panel's tick running; do not hang on it
+  (error) => {
+    console.error(error);
+    process.exit(1);
+  },
+);

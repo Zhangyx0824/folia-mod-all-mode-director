@@ -22,7 +22,7 @@ MIT 允许修改与再发布，但要求保留原版权声明，所以：
 
 表单地址（短字段已预填，下拉框 8 个全部写进 URL，避免被清成「无」）：
 
-https://github.com/chthollyphile/folium-compound/issues/new?template=mod-submission.yml&title=%5B%E6%A8%A1%E7%BB%84%E6%8F%90%E4%BA%A4%5D%20%E5%85%A8%E5%9F%9F%E5%8A%A8%E7%94%BB%E5%AF%BC%E6%BC%94%20all-mode-director&mod-id=all-mode-director&repository=https%3A%2F%2Fgithub.com%2FZhangyx0824%2Ffolia-mod-all-mode-director&ref=v1.0.0&path=all-mode-director&channel=%E6%AD%A3%E5%BC%8F%E5%8F%91%E5%B8%83%20%2F%20Release&category=AI%20%2F%20AI%20tools%20(ai)&license=MIT
+https://github.com/chthollyphile/folium-compound/issues/new?template=mod-submission.yml&title=%5B%E6%A8%A1%E7%BB%84%E6%8F%90%E4%BA%A4%5D%20%E5%85%A8%E5%9F%9F%E5%8A%A8%E7%94%BB%E5%AF%BC%E6%BC%94%20all-mode-director&mod-id=all-mode-director&repository=https%3A%2F%2Fgithub.com%2FZhangyx0824%2Ffolia-mod-all-mode-director&ref=v1.0.1&path=all-mode-director&channel=%E6%AD%A3%E5%BC%8F%E5%8F%91%E5%B8%83%20%2F%20Release&category=AI%20%2F%20AI%20tools%20(ai)&license=MIT
 
 预填内容：
 
@@ -31,7 +31,7 @@ https://github.com/chthollyphile/folium-compound/issues/new?template=mod-submiss
 | 标题 | `[模组提交] 全域动画导演 all-mode-director` |
 | 模组 id | `all-mode-director` |
 | 源码仓库 | `https://github.com/Zhangyx0824/folia-mod-all-mode-director` |
-| 版本 | `v1.0.0` |
+| 版本 | `v1.0.1` |
 | 模组目录 | `all-mode-director` |
 | 发布渠道 | `正式发布 / Release` |
 | 分类 | `AI / AI tools (ai)` |
@@ -59,6 +59,8 @@ https://github.com/chthollyphile/folium-compound/issues/new?template=mod-submiss
 其他能力与原上游一致：记住每首歌的选择、提前准备队列里的下一首、配合 Folia 的智能动感安排鼓点效果、从手动修改和 👍 / 👎 学口味；支持任何兼容 OpenAI 接口的服务（OpenAI、DeepSeek、通义千问、智谱、Kimi、豆包、硅基流动、OpenRouter、Gemini，或本机 Ollama / LM Studio）；用量实时可见。另有一项迁移辅助：面板里的「同步旧模组的偏好」可以选中旧模组的数据文件（mod-data.json），把已经算过的歌曲简报 / 模式选择只补缺地合并进来——有决策的歌以后 0 次调用，有简报的歌省掉一半调用。
 
 来源声明：本模组是衍生作品，基于 wittyfunn 的「AI 歌词动画导演 Plus」（lyric-ai-director-plus 1.1.0），而后者又基于 duoduo1232/lyric-ai-director，两者均为 MIT 许可。本版（id: all-mode-director，作者 pomepii）的改动集中在模式覆盖范围与未知模式的画像机制；LICENSE 保留了上游全部版权声明。
+
+本版 1.0.1 修了三处实测问题：① 等歌词空隙的判定过严（要求句间 ≥1.5 秒静音），导致面板整首停在「等歌词空隙」，现改为以行边界判定并加 8 秒兜底；② 播放器页签的 ctx 没有 `every`，挂载时抛错，现加回退定时器并只在状态变化时重绘（此前每秒重建 DOM 会让点击落在两个节点之间而丢失）；③ 手动换模式后同步等 AI 调参数，期间再点「换成」只会得到「正在决策中」，现在换模式立即生效、调参数转到后台。
 ```
 
 ## 权限说明 / Permissions（复制粘贴）
