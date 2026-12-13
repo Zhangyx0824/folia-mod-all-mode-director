@@ -3205,8 +3205,30 @@ const CSS = `
   .ad .bar { display: inline-block; height: 6px; border-radius: 3px; background: currentColor; opacity: 0.6; vertical-align: middle; }
 `;
 
-const mountPanel = (container, ctx, { director, evaluator, folium, settings, onRender }) => {
-  const money = (value) => {
+/* The host re-mounts a panel tab whenever the song or the lyrics change, so a
+ * per-mount timer would pile up one interval per song: one shared tick drives
+ * every live panel instead, and it stops when the last one is gone. */
+const livePanels = new Set();
+let panelTimer = null;
+const startPanelTick = () => {
+  if (panelTimer) return;
+  panelTimer = setInterval(() => {
+    for (const render of [...livePanels]) {
+      try {
+        render();
+      } catch (error) {
+        /* one broken panel must not stop the others */
+      }
+    }
+  }, 1000);
+};
+const stopPanelTick = () => {
+  if (!panelTimer) return;
+  clearInterval(panelTimer);
+  panelTimer = null;
+};
+
+const mountPanel = (container, ctx, { director, evaluator, folium, settings, onRender }) => {  const money = (value) => {
     const { priceIn, priceOut, currency } = settings();
     return priceIn + priceOut > 0 ? `，约 ${currency}${(value ?? 0).toFixed(4)}` : '';
   };
@@ -3620,19 +3642,22 @@ const mountPanel = (container, ctx, { director, evaluator, folium, settings, onR
   } catch (error) {
     offTick = null;
   }
-  const tick = offTick ? null : setInterval(() => render(), 1000);
   let offTheme = null;
   try {
     offTheme = typeof ctx?.subscribe === 'function' ? ctx.subscribe(() => render()) : null;
   } catch (error) {
     offTheme = null;
   }
+  if (!offTick) {
+    livePanels.add(render);
+    startPanelTick();
+  }
   render(true);
   return () => {
     try { offRender?.(); } catch (error) { /* already gone */ }
     try { offTick?.(); } catch (error) { /* already gone */ }
     try { offTheme?.(); } catch (error) { /* already gone */ }
-    if (tick) clearInterval(tick);
+    if (!offTick && livePanels.delete(render) && livePanels.size === 0) stopPanelTick();
     document.removeEventListener('pointerdown', onPointerDown, true);
     document.removeEventListener('pointerup', onPointerUp, true);
     document.removeEventListener('pointercancel', onPointerUp, true);
